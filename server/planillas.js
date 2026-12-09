@@ -1,4 +1,4 @@
-import XLSX from 'xlsx'
+import ExcelJS from 'exceljs'
 
 // Normaliza un encabezado o un valor para poder compararlo sin depender de
 // mayúsculas, acentos ni separadores: "Stock Mínimo", "stock_minimo" y
@@ -20,14 +20,11 @@ export function normalizar(texto) {
 //
 // Devuelve [] si en ninguna hoja se reconocieron encabezados, para que quien
 // llama pueda decidir qué hacer.
-export function leerPlanilla(rutaArchivo, clavesConocidas = []) {
-  const libro = XLSX.readFile(rutaArchivo)
+export async function leerPlanilla(rutaArchivo, clavesConocidas = []) {
   const esperadas = new Set(clavesConocidas.map(normalizar))
   const filas = []
 
-  for (const nombreHoja of libro.SheetNames) {
-    const matriz = XLSX.utils.sheet_to_json(libro.Sheets[nombreHoja], { header: 1, defval: '', blankrows: false })
-    if (!matriz.length) continue
+  for (const matriz of await leerMatrices(rutaArchivo)) {
 
     let filaEncabezado = -1
     let mejorPuntaje = 0
@@ -49,6 +46,21 @@ export function leerPlanilla(rutaArchivo, clavesConocidas = []) {
     }
   }
   return filas
+}
+
+// Devuelve cada hoja como una lista de filas no vacías, y cada fila como una
+// lista de textos (lo que muestra la celda: el resultado de una fórmula, el
+// texto de un hipervínculo). Sólo lee .xlsx.
+export async function leerMatrices(rutaArchivo) {
+  const libro = new ExcelJS.Workbook()
+  await libro.xlsx.readFile(rutaArchivo)
+  return libro.worksheets.map(hoja => {
+    const matriz = []
+    hoja.eachRow(fila => {
+      matriz.push(Array.from({ length: fila.cellCount }, (_, i) => fila.getCell(i + 1).text ?? ''))
+    })
+    return matriz
+  }).filter(m => m.length)
 }
 
 // Todos los alias posibles, para poder detectar la fila de encabezados.

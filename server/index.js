@@ -1,21 +1,15 @@
+// Primero: los import se evalúan en orden, y paths.js lee process.env al
+// cargarse. Leyendo el .env más abajo en este archivo llegaba tarde.
+import './env.js'
 import express from 'express'
 import helmet from 'helmet'
 import cors from 'cors'
 import rateLimit from 'express-rate-limit'
 import { fileURLToPath } from 'url'
 import { dirname, join } from 'path'
-import { readFileSync } from 'fs'
 import { networkInterfaces } from 'os'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-
-try {
-  const env = readFileSync(join(__dirname, '..', '.env'), 'utf8')
-  for (const line of env.split('\n')) {
-    const [k, ...v] = line.split('=')
-    if (k?.trim() && !k.startsWith('#')) process.env[k.trim()] = v.join('=').trim()
-  }
-} catch {}
 
 import { getDB } from './database.js'
 import { DATA_DIR } from './paths.js'

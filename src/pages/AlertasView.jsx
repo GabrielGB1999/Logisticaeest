@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { AlertTriangle, CheckCheck, Trash2, Bell } from 'lucide-react'
+import { fecha } from '../utils/fecha'
 import api from '../services/api.js'
 
 export default function AlertasView({ can }) {
@@ -67,7 +68,7 @@ export default function AlertasView({ can }) {
             <div style={{ flex: 1 }}>
               <p style={{ fontSize: 14 }}>{a.mensaje}</p>
               <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
-                {new Date(a.creada_el).toLocaleString('es-AR', { dateStyle: 'medium', timeStyle: 'short' })}
+                {fecha(a.creada_el).toLocaleString('es-AR', { dateStyle: 'medium', timeStyle: 'short' })}
                 {a.leida && <span style={{ marginLeft: 8 }}>· Leída</span>}
               </p>
             </div>

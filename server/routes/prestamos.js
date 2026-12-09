@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { getDB } from '../database.js'
+import { getDB, transaccion } from '../database.js'
 import { requirePermiso } from '../middleware/auth.js'
 import { checkStockAlertas } from '../alertas.js'
 import ExcelJS from 'exceljs'
@@ -8,6 +8,10 @@ import fs from 'fs'
 import { PLANTILLA_DESPACHOS, REPORTES_DIR } from '../paths.js'
 
 const router = Router()
+
+// SQLite guarda datetime('now') en UTC y sin zona: sin la Z se leería como
+// hora local y quedaría corrida 3 horas.
+const fechaUTC = s => new Date(s.replace(' ', 'T') + 'Z')
 
 router.get('/', async (req, res) => {
   const db = await getDB()
@@ -59,87 +63,67 @@ router.get('/', async (req, res) => {
 })
 
 router.post('/', requirePermiso('prestamos_editar'), async (req, res) => {
-  const db = await getDB()
-  const { persona_tipo, persona_id, tipo_item, item_id, nombre_manual, cantidad = 1, observaciones } = req.body
+  const { persona_tipo, persona_id, tipo_item, item_id, nombre_manual, observaciones } = req.body
+  const cantidad = Number(req.body.cantidad ?? 1)
   if (!persona_tipo || !persona_id || !tipo_item || item_id === undefined)
     return res.status(400).json({ error: 'Datos incompletos' })
+  if (!(cantidad > 0)) return res.status(400).json({ error: 'La cantidad tiene que ser mayor que cero' })
 
-  if (item_id !== -1) {
-    const table = tipo_item === 'herramienta' ? 'herramientas' : 'insumos'
-    const item = await db.get(`SELECT * FROM ${table} WHERE id = ?`, [item_id])
-    if (!item) return res.status(404).json({ error: 'Item no encontrado' })
-
-    if (tipo_item === 'insumo') {
-      const nuevoStock = item.stock_actual - Number(cantidad)
-      if (nuevoStock < 0) return res.status(400).json({ error: 'Stock insuficiente' })
-    } else {
-      if (item.estado === 'en_reparacion' || item.estado === 'baja') {
-        return res.status(400).json({ error: `La herramienta no está disponible (${item.estado})` })
-      }
-      const inUseRow = await db.get("SELECT COALESCE(SUM(cantidad), 0) as used FROM prestamos WHERE item_id = ? AND tipo_item = 'herramienta' AND estado = 'prestado'", [item_id]);
-      const available = item.stock_actual - inUseRow.used;
-      if (available < Number(cantidad)) {
-        return res.status(400).json({ error: `La herramienta no está disponible (en uso)` })
-      }
-    }
-  }
-
-  await db.run('BEGIN')
-  try {
+  // Control y escritura en la misma transacción: si no, dos personas pueden
+  // prestar a la vez la última unidad.
+  const r = await transaccion(async tx => {
     if (item_id !== -1) {
+      const table = tipo_item === 'herramienta' ? 'herramientas' : 'insumos'
+      const item = await tx.get(`SELECT * FROM ${table} WHERE id = ?`, [item_id])
+      if (!item) return { status: 404, error: 'Item no encontrado' }
+
       if (tipo_item === 'insumo') {
-        await db.run(`UPDATE insumos SET stock_actual = stock_actual - ? WHERE id = ?`, [Number(cantidad), item_id])
+        if (item.stock_actual - cantidad < 0) return { status: 400, error: 'Stock insuficiente' }
+        await tx.run('UPDATE insumos SET stock_actual = stock_actual - ? WHERE id = ?', [cantidad, item_id])
       } else {
-        const item = await db.get(`SELECT stock_actual FROM herramientas WHERE id = ?`, [item_id])
-        const inUseRow = await db.get("SELECT COALESCE(SUM(cantidad), 0) as used FROM prestamos WHERE item_id = ? AND tipo_item = 'herramienta' AND estado = 'prestado'", [item_id]);
-        const willBeAvailable = item.stock_actual - (inUseRow.used + Number(cantidad));
-        if (willBeAvailable <= 0) {
-          await db.run(`UPDATE herramientas SET estado = 'en_uso' WHERE id = ?`, [item_id])
+        if (item.estado === 'en_reparacion' || item.estado === 'baja') {
+          return { status: 400, error: `La herramienta no está disponible (${item.estado})` }
+        }
+        const { used } = await tx.get("SELECT COALESCE(SUM(cantidad), 0) as used FROM prestamos WHERE item_id = ? AND tipo_item = 'herramienta' AND estado = 'prestado'", [item_id])
+        const disponibles = item.stock_actual - used
+        if (disponibles < cantidad) return { status: 400, error: 'La herramienta no está disponible (en uso)' }
+        if (disponibles - cantidad <= 0) {
+          await tx.run(`UPDATE herramientas SET estado = 'en_uso' WHERE id = ?`, [item_id])
         }
       }
     }
-    const result = await db.run(
+    const result = await tx.run(
       'INSERT INTO prestamos (persona_tipo, persona_id, tipo_item, item_id, nombre_manual, cantidad, responsable_id, observaciones) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       [persona_tipo, persona_id, tipo_item, item_id, nombre_manual || null, cantidad, req.user.id, observaciones || null]
     )
-    await db.run('COMMIT')
-    if (item_id !== -1) await checkStockAlertas(tipo_item, item_id)
-    res.status(201).json({ id: result.lastID })
-  } catch (err) {
-    await db.run('ROLLBACK')
-    throw err
-  }
+    if (item_id !== -1) await checkStockAlertas(tipo_item, item_id, tx)
+    return { id: result.lastID }
+  })
+  if (r.error) return res.status(r.status).json({ error: r.error })
+  res.status(201).json({ id: r.id })
 })
 
 router.post('/:id/devolver', requirePermiso('prestamos_editar'), async (req, res) => {
-  const db = await getDB()
   const { consumido = false } = req.body
-  const prestamo = await db.get('SELECT * FROM prestamos WHERE id = ?', [req.params.id])
-  if (!prestamo) return res.status(404).json({ error: 'No encontrado' })
-  if (prestamo.estado === 'devuelto') return res.status(400).json({ error: 'Ya fue devuelto' })
+  const r = await transaccion(async tx => {
+    const prestamo = await tx.get('SELECT * FROM prestamos WHERE id = ?', [req.params.id])
+    if (!prestamo) return { status: 404, error: 'No encontrado' }
+    if (prestamo.estado === 'devuelto') return { status: 400, error: 'Ya fue devuelto' }
 
-  await db.run('BEGIN')
-  try {
-    await db.run(
-      "UPDATE prestamos SET estado='devuelto', fecha_fin=datetime('now') WHERE id=?",
-      [req.params.id]
-    )
-    // Solo sumar stock si NO fue consumido (para insumos) o restaurar estado (para herramientas)
-    if (!consumido && prestamo.item_id !== -1) {
-      if (prestamo.tipo_item === 'insumo') {
-        await db.run(`UPDATE insumos SET stock_actual = stock_actual + ? WHERE id = ?`, [prestamo.cantidad, prestamo.item_id])
-      } else {
-        await db.run(`UPDATE herramientas SET estado = 'disponible' WHERE id = ?`, [prestamo.item_id])
-      }
-    } else if (consumido && prestamo.item_id !== -1 && prestamo.tipo_item === 'herramienta') {
-        await db.run(`UPDATE herramientas SET estado = 'disponible' WHERE id = ?`, [prestamo.item_id])
+    await tx.run("UPDATE prestamos SET estado='devuelto', fecha_fin=datetime('now') WHERE id=?", [req.params.id])
+    if (prestamo.item_id === -1) return {}
+    if (prestamo.tipo_item === 'insumo') {
+      // Un insumo consumido no vuelve al stock.
+      if (!consumido) await tx.run('UPDATE insumos SET stock_actual = stock_actual + ? WHERE id = ?', [prestamo.cantidad, prestamo.item_id])
+    } else {
+      // Sólo se libera si estaba en uso: si mientras tanto la marcaron en
+      // reparación o de baja, ese estado se respeta.
+      await tx.run(`UPDATE herramientas SET estado = 'disponible' WHERE id = ? AND estado = 'en_uso'`, [prestamo.item_id])
     }
-    await db.run('COMMIT')
-    res.json({ ok: true })
-  } catch (err) {
-    await db.run('ROLLBACK')
-    throw err
-  }
+    return {}
+  })
+  if (r.error) return res.status(r.status).json({ error: r.error })
+  res.json({ ok: true })
 })
 
 router.delete('/:id', requirePermiso('prestamos_editar'), async (req, res) => {
@@ -163,6 +147,7 @@ router.get('/export-returned', requirePermiso('prestamos_editar'), async (req, r
         const db = await getDB();
         const sql = `
             SELECT 
+                prestamos.id,
                 prestamos.fecha_inicio,
                 prestamos.fecha_fin,
                 prestamos.cantidad,
@@ -210,13 +195,14 @@ router.get('/export-returned', requirePermiso('prestamos_editar'), async (req, r
         const rows = await db.all(sql);
             
         const userName = req.user?.nombre || 'SISTEMA';
-        const hour = new Date().getHours();
-        let turnName = 'Tarde';
-        
-        if (hour >= 7 && hour <= 13) {
+        const now = new Date();
+        const hour = now.getHours();
+        // Mismos cortes de turno que usan las consultas y la búsqueda de docente.
+        let turnName = 'Vespertino';
+        if (hour < 13) {
             worksheet.getCell('H3').value = userName;
             turnName = 'Manana';
-        } else if (hour > 13 && hour <= 19) {
+        } else if (hour < 19) {
             worksheet.getCell('H5').value = userName;
             turnName = 'Tarde';
         }
@@ -239,20 +225,23 @@ router.get('/export-returned', requirePermiso('prestamos_editar'), async (req, r
             sheetRow.getCell(4).value = alumno;
             sheetRow.getCell(5).value = String(`${row.curso || ''} ${row.grupo || ''}`).trim();
             sheetRow.getCell(6).value = String(row.item || '');
-            sheetRow.getCell(9).value = String(new Date(row.fecha_inicio).toLocaleString());
+            sheetRow.getCell(9).value = String(fechaUTC(row.fecha_inicio).toLocaleString('es-AR'));
             sheetRow.getCell(10).value = Number(row.cantidad);
             sheetRow.getCell(11).value = String(row.tipo === 'insumo' ? 'I' : 'H');
-            sheetRow.getCell(12).value = String(row.fecha_fin ? new Date(row.fecha_fin).toLocaleString() : '');
+            sheetRow.getCell(12).value = String(row.fecha_fin ? fechaUTC(row.fecha_fin).toLocaleString('es-AR') : '');
             sheetRow.commit();
             currentRow++;
         });
 
-        const now = new Date();
         const year = now.getFullYear().toString();
         const meses = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
         const monthName = meses[now.getMonth()];
-        const dateStr = now.toISOString().split('T')[0];
-        const fileName = `${dateStr}-${turnName}.xlsx`;
+        // Fecha y hora locales: con la fecha UTC, después de las 21 salía la
+        // del día siguiente. La hora en el nombre evita pisar un reporte
+        // anterior del mismo turno, cuyos préstamos ya no están en la base.
+        const p2 = n => String(n).padStart(2, '0');
+        const dateStr = `${year}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}`;
+        const fileName = `${dateStr}-${turnName}-${p2(hour)}${p2(now.getMinutes())}${p2(now.getSeconds())}.xlsx`;
 
         const reportsDir = path.join(REPORTES_DIR, year, monthName);
         if (!fs.existsSync(reportsDir)) {
@@ -265,7 +254,10 @@ router.get('/export-returned', requirePermiso('prestamos_editar'), async (req, r
         res.setHeader('Content-Disposition', `attachment; filename=${fileName}`);
         await workbook.xlsx.write(res);
         
-        await db.run("DELETE FROM prestamos WHERE estado = 'devuelto'");
+        // Sólo lo exportado: un préstamo devuelto mientras se armaba el
+        // archivo no está en el reporte y no se puede borrar.
+        const ids = rows.map(r => r.id);
+        if (ids.length) await db.run(`DELETE FROM prestamos WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
         res.end();
     } catch (err) {
         console.error("Export Failed:", err);

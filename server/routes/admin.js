@@ -28,8 +28,14 @@ router.post('/usuarios', requirePermiso('admin_editar'), async (req, res) => {
 router.put('/usuarios/:id', requirePermiso('admin_editar'), async (req, res) => {
   const db = await getDB()
   const { nombre, email, role_id, activo, password } = req.body
-  const user = await db.get('SELECT id FROM usuarios WHERE id = ?', [req.params.id])
+  if (!nombre || !role_id) return res.status(400).json({ error: 'Datos incompletos' })
+  const user = await db.get('SELECT id, role_id FROM usuarios WHERE id = ?', [req.params.id])
   if (!user) return res.status(404).json({ error: 'No encontrado' })
+  // Igual que con el borrado: quien edita su propia cuenta no puede dejarse
+  // sin acceso desactivándose o cambiándose el rol.
+  if (user.id === req.user.id && (Number(activo ?? 1) !== 1 || Number(role_id) !== user.role_id)) {
+    return res.status(400).json({ error: 'No podés desactivar tu propio usuario ni cambiarte el rol' })
+  }
   if (password) await db.run('UPDATE usuarios SET password = ? WHERE id = ?', [bcrypt.hashSync(password, 10), req.params.id])
   await db.run('UPDATE usuarios SET nombre=?, email=?, role_id=?, activo=? WHERE id=?', [nombre, email || null, role_id, activo ?? 1, req.params.id])
   res.json({ ok: true })
