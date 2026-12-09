@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { useNavigate } from 'react-router-dom'
 import { Wrench, Package, AlertTriangle, ArrowUpDown, CheckCircle, Clock, ClipboardList, Plane, X, ChevronRight } from 'lucide-react'
+import { fecha } from '../utils/fecha'
 import api from '../services/api.js'
 
 const TODAY = new Date().toLocaleDateString('es-AR', { day: '2-digit', month: 'long', year: 'numeric' }).toUpperCase()
@@ -243,7 +244,7 @@ export default function Dashboard() {
                       </div>
                       
                       <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 8 }}>
-                        Autorizado por: {pedido.responsable_nombre} · {new Date(pedido.fecha_inicio).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' })}
+                        Autorizado por: {pedido.responsable_nombre} · {fecha(pedido.fecha_inicio).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' })}
                       </div>
 
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>

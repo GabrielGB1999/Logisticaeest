@@ -1,16 +1,15 @@
 import { Router } from 'express'
-import XLSX from 'xlsx'
 import { existsSync } from 'fs'
-import { getDB } from '../database.js'
+import { getDB, transaccion } from '../database.js'
 import { requirePermiso } from '../middleware/auth.js'
 import { ALUMNOS_XLSX, EXCEL_DIR } from '../paths.js'
-import { leerPlanilla, texto, clavesDe, ALIAS } from '../planillas.js'
+import { leerPlanilla, leerMatrices, texto, clavesDe, ALIAS } from '../planillas.js'
 
 const router = Router()
 
 // Separa "Perez, Maria Luz" en apellido y nombre. Corta en la PRIMERA coma:
 // todo lo que sigue es el nombre, así un "Perez, Maria, Luz" no pierde "Luz".
-function partirApellidoNombre(completo) {
+export function partirApellidoNombre(completo) {
   const coma = completo.indexOf(',')
   if (coma === -1) return { apellido: completo.trim(), nombre: '' }
   return { apellido: completo.slice(0, coma).trim(), nombre: completo.slice(coma + 1).trim() }
@@ -19,16 +18,14 @@ function partirApellidoNombre(completo) {
 // Formato viejo, sin encabezados: se saltean dos filas y las columnas están en
 // posiciones fijas (A=DNI, B="Apellido, Nombre", C=curso, D=grupo). Se mantiene
 // para que las planillas que ya se venían usando sigan funcionando.
-function leerFormatoPosicional(rutaArchivo) {
-  const libro = XLSX.readFile(rutaArchivo)
+async function leerFormatoPosicional(rutaArchivo) {
   const filas = []
-  for (const nombreHoja of libro.SheetNames) {
-    const datos = XLSX.utils.sheet_to_json(libro.Sheets[nombreHoja], { header: 'A', range: 2 })
-    for (const fila of datos) {
-      const dni = String(fila.A ?? '').trim()
-      const completo = String(fila.B ?? '').trim()
+  for (const matriz of await leerMatrices(rutaArchivo)) {
+    for (const [A = '', B = '', C = '', D = ''] of matriz.slice(2)) {
+      const dni = A.trim()
+      const completo = B.trim()
       if (!dni || !completo) continue
-      filas.push({ dni, ...partirApellidoNombre(completo), curso: String(fila.C ?? '').trim(), grupo: String(fila.D ?? '').trim(), turno: '' })
+      filas.push({ dni, ...partirApellidoNombre(completo), curso: C.trim(), grupo: D.trim(), turno: '' })
     }
   }
   return filas
@@ -36,8 +33,8 @@ function leerFormatoPosicional(rutaArchivo) {
 
 // Formato nuevo: columnas reconocidas por el nombre del encabezado. Admite
 // apellido y nombre en columnas separadas, o juntos en una sola columna.
-function leerFormatoPorEncabezados(rutaArchivo) {
-  const crudas = leerPlanilla(rutaArchivo, clavesDe(
+async function leerFormatoPorEncabezados(rutaArchivo) {
+  const crudas = await leerPlanilla(rutaArchivo, clavesDe(
     ALIAS.dni, ALIAS.apellido, ALIAS.nombreAlumno, ALIAS.apellidoNombre, ALIAS.curso, ALIAS.grupo, ALIAS.turno
   ))
   return crudas.map(fila => {
@@ -65,15 +62,14 @@ router.post('/import', requirePermiso('alumnos_editar'), async (req, res) => {
   }
 
   const resumen = { creados: 0, actualizados: 0, omitidos: 0, formato: 'encabezados', avisos: [] }
-  let db
 
   try {
-    let filas = leerFormatoPorEncabezados(ALUMNOS_XLSX)
+    let filas = await leerFormatoPorEncabezados(ALUMNOS_XLSX)
 
     // Sin encabezados reconocibles se prueba el formato viejo de posiciones
     // fijas, para no romper las planillas que ya estaban en uso.
     if (filas.length === 0) {
-      filas = leerFormatoPosicional(ALUMNOS_XLSX)
+      filas = await leerFormatoPosicional(ALUMNOS_XLSX)
       resumen.formato = 'posicional'
       if (filas.length > 0) {
         resumen.avisos.push('No se encontraron encabezados, así que se leyó con el formato viejo (A=DNI, B="Apellido, Nombre", C=curso, D=grupo, salteando dos filas). Poniéndole encabezados a la planilla el orden de las columnas deja de importar.')
@@ -84,40 +80,36 @@ router.post('/import', requirePermiso('alumnos_editar'), async (req, res) => {
       return res.status(400).json({ error: 'No se pudo leer ninguna fila. Revisá que la primera fila tenga los encabezados (dni, apellido, nombre, curso, grupo) y que haya datos debajo.' })
     }
 
-    db = await getDB()
-    await db.run('BEGIN')
+    await transaccion(async db => {
+      for (const a of filas) {
+        if (!a.dni || !a.apellido) { resumen.omitidos++; continue }
 
-    for (const a of filas) {
-      if (!a.dni || !a.apellido) { resumen.omitidos++; continue }
+        const existente = await db.get('SELECT id FROM alumnos WHERE dni = ?', [a.dni])
 
-      const existente = await db.get('SELECT id FROM alumnos WHERE dni = ?', [a.dni])
+        // Sólo se tocan las columnas que la planilla realmente trae: si no hay
+        // columna de turno, se conserva el que esté cargado a mano.
+        const campos = { apellido: a.apellido, nombre: a.nombre }
+        if (a.curso) campos.curso = a.curso
+        if (a.grupo) campos.grupo = a.grupo
+        if (a.turno) campos.turno = a.turno
 
-      // Sólo se tocan las columnas que la planilla realmente trae: si no hay
-      // columna de turno, se conserva el que esté cargado a mano.
-      const campos = { apellido: a.apellido, nombre: a.nombre }
-      if (a.curso) campos.curso = a.curso
-      if (a.grupo) campos.grupo = a.grupo
-      if (a.turno) campos.turno = a.turno
-
-      if (existente) {
-        // Se actualiza en lugar de reemplazar: la fila conserva su id y con él
-        // los préstamos que la referencian (prestamos.persona_id no tiene
-        // clave foránea que los proteja).
-        const cols = Object.keys(campos)
-        await db.run(`UPDATE alumnos SET ${cols.map(c => `${c}=?`).join(', ')} WHERE id = ?`, [...cols.map(c => campos[c]), existente.id])
-        resumen.actualizados++
-      } else {
-        await db.run(
-          'INSERT INTO alumnos (dni, apellido, nombre, curso, grupo, turno) VALUES (?, ?, ?, ?, ?, ?)',
-          [a.dni, a.apellido, a.nombre, campos.curso ?? null, campos.grupo ?? null, campos.turno ?? 'Mañana']
-        )
-        resumen.creados++
+        if (existente) {
+          // Se actualiza en lugar de reemplazar: la fila conserva su id y con él
+          // los préstamos que la referencian (prestamos.persona_id no tiene
+          // clave foránea que los proteja).
+          const cols = Object.keys(campos)
+          await db.run(`UPDATE alumnos SET ${cols.map(c => `${c}=?`).join(', ')} WHERE id = ?`, [...cols.map(c => campos[c]), existente.id])
+          resumen.actualizados++
+        } else {
+          await db.run(
+            'INSERT INTO alumnos (dni, apellido, nombre, curso, grupo, turno) VALUES (?, ?, ?, ?, ?, ?)',
+            [a.dni, a.apellido, a.nombre, campos.curso ?? null, campos.grupo ?? null, campos.turno ?? 'Mañana']
+          )
+          resumen.creados++
+        }
       }
-    }
-
-    await db.run('COMMIT')
+    })
   } catch (err) {
-    if (db) await db.run('ROLLBACK').catch(() => {})
     return res.status(400).json({ error: `No se pudo importar: ${err.message}` })
   }
 

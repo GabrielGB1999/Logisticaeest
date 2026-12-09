@@ -1,9 +1,11 @@
 import { getDB } from './database.js'
 
-export async function checkStockAlertas(tipo_item, item_id) {
+// Dentro de una transacción hay que pasarle la misma conexión (db): con la
+// compartida no vería lo que la transacción todavía no guardó.
+export async function checkStockAlertas(tipo_item, item_id, db) {
   if (tipo_item !== 'herramienta' && tipo_item !== 'insumo') return
 
-  const db = await getDB()
+  db = db || await getDB()
 
   // Las herramientas tienen estado; los insumos no. Se normaliza con NULL para
   // poder tratar ambos casos con el mismo código más abajo.

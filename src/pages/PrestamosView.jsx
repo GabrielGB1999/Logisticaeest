@@ -2,6 +2,7 @@ import { useEffect, useState, useRef } from 'react'
 import { motion } from 'framer-motion'
 import { useLocation } from 'react-router-dom'
 import { Search, ScanLine, Plus, Trash2, CheckCircle, RotateCcw, ClipboardList } from 'lucide-react'
+import { fecha } from '../utils/fecha'
 import api from '../services/api.js'
 import ScannerModal from '../components/ScannerModal.jsx'
 
@@ -356,7 +357,7 @@ export default function PrestamosView({ can, user }) {
                         <td><strong>{p.cantidad > 1 ? `${p.cantidad}x ` : ''}{p.item_nombre}</strong></td>
                         <td><span className="badge badge-muted">{p.tipo_item}</span></td>
                         <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                          {new Date(p.fecha_inicio).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' })}
+                          {fecha(p.fecha_inicio).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' })}
                         </td>
                         <td style={{ fontSize: 13 }}>{p.responsable_nombre}</td>
                         {can('prestamos_editar') && (
@@ -394,8 +395,8 @@ export default function PrestamosView({ can, user }) {
                     {historial.map(p => (
                       <tr key={p.id} style={{ opacity: 0.6 }}>
                         <td>{p.cantidad > 1 ? `${p.cantidad}x ` : ''}{p.item_nombre}</td>
-                        <td style={{ fontSize: 12 }}>{new Date(p.fecha_inicio).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' })}</td>
-                        <td style={{ fontSize: 12 }}>{p.fecha_fin ? new Date(p.fecha_fin).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' }) : '—'}</td>
+                        <td style={{ fontSize: 12 }}>{fecha(p.fecha_inicio).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' })}</td>
+                        <td style={{ fontSize: 12 }}>{p.fecha_fin ? fecha(p.fecha_fin).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' }) : '—'}</td>
                       </tr>
                     ))}
                   </tbody>

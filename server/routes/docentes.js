@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { getDB } from '../database.js'
+import { getDB, transaccion } from '../database.js'
 import { requirePermiso } from '../middleware/auth.js'
 
 const router = Router()
@@ -96,15 +96,10 @@ router.delete('/:id', requirePermiso('docentes_editar'), async (req, res) => {
   }
   // docente_horarios referencia a docentes: sin borrar primero los horarios,
   // el DELETE falla por la clave foránea y devuelve un error 500.
-  await db.run('BEGIN')
-  try {
-    await db.run('DELETE FROM docente_horarios WHERE docente_id = ?', [req.params.id])
-    await db.run('DELETE FROM docentes WHERE id = ?', [req.params.id])
-    await db.run('COMMIT')
-  } catch (err) {
-    await db.run('ROLLBACK')
-    throw err
-  }
+  await transaccion(async tx => {
+    await tx.run('DELETE FROM docente_horarios WHERE docente_id = ?', [req.params.id])
+    await tx.run('DELETE FROM docentes WHERE id = ?', [req.params.id])
+  })
   res.json({ ok: true })
 })
 

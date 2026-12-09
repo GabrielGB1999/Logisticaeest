@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Plus, ArrowUpDown, ScanLine, Edit2, Trash2, Undo2 } from 'lucide-react'
+import { fecha } from '../utils/fecha'
 import api from '../services/api.js'
 import Modal from '../components/Modal.jsx'
 import ScannerModal from '../components/ScannerModal.jsx'
@@ -157,7 +158,7 @@ export default function MovimientosView({ can, user }) {
                   <td style={{ fontSize: 13, color: 'var(--text-muted)' }}>{m.destinatario || '—'}</td>
                   <td style={{ fontSize: 13 }}>{m.responsable_nombre}</td>
                   <td style={{ fontSize: 12, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
-                    {new Date(m.fecha).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' })}
+                    {fecha(m.fecha).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' })}
                   </td>
                   {can('movimientos_editar') && (
                     <td>

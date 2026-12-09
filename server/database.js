@@ -14,8 +14,35 @@ export async function getDB() {
   })
   await db.run('PRAGMA journal_mode = WAL')
   await db.run('PRAGMA foreign_keys = ON')
+  // Si una transacción tiene la base tomada, esperar en lugar de fallar.
+  await db.run('PRAGMA busy_timeout = 5000')
   await initDB()
   return db
+}
+
+// Corre fn(tx) dentro de una transacción en una conexión propia. Con la
+// conexión compartida, los pedidos que llegan mientras otro tiene un BEGIN
+// abierto se meten en su transacción (y se deshacen con ella) o fallan.
+// BEGIN IMMEDIATE toma la escritura de entrada, así los controles que se
+// hagan adentro (stock, disponibilidad) no pueden quedar viejos.
+export async function transaccion(fn) {
+  await getDB()
+  const tx = await open({ filename: DB_FILE, driver: sqlite3.Database })
+  try {
+    await tx.run('PRAGMA foreign_keys = ON')
+    await tx.run('PRAGMA busy_timeout = 5000')
+    await tx.run('BEGIN IMMEDIATE')
+    try {
+      const resultado = await fn(tx)
+      await tx.run('COMMIT')
+      return resultado
+    } catch (err) {
+      await tx.run('ROLLBACK').catch(() => {})
+      throw err
+    }
+  } finally {
+    await tx.close()
+  }
 }
 
 async function initDB() {
